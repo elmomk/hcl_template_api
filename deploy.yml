@@ -1,0 +1,86 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kratix-hcl-generator
+  labels:
+    app: kratix-hcl-generator
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: kratix-hcl-generator
+  template:
+    metadata:
+      labels:
+        app: kratix-hcl-generator
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "3000"
+        prometheus.io/path: "/metrics"
+    spec:
+      volumes:
+        - name: git-repo-volume
+          emptyDir: {}
+
+      # 1. Init Container: Clones the Repo
+      initContainers:
+        - name: git-cloner
+          image: alpine/git
+          env:
+            - name: GITLAB_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: gitlab-auth
+                  key: token
+            - name: REPO_URL
+              value: "https://gitlab.com/my-org/infra-repo.git"
+          volumeMounts:
+            - name: git-repo-volume
+              mountPath: /repo
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              # Construct URL with token for auth
+              # Format: https://oauth2:TOKEN@gitlab.com/...
+              FULL_URL=$(echo $REPO_URL | sed "s/https:\/\//https:\/\/oauth2:${GITLAB_TOKEN}@/")
+              
+              if [ -d "/repo/.git" ]; then
+                echo "Repo already exists, pulling..."
+                cd /repo && git pull
+              else
+                echo "Cloning repo..."
+                git clone $FULL_URL /repo
+              fi
+
+      # 2. Main Container: Runs the Rust App
+      containers:
+        - name: api
+          image: my-registry/kratix-hcl-generator:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 3000
+          env:
+            - name: GIT_REPO_PATH
+              value: "/repo"
+            - name: GITLAB_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: gitlab-auth
+                  key: token
+            - name: GITLAB_PROJECT_ID
+              value: "12345"
+          volumeMounts:
+            - name: git-repo-volume
+              mountPath: /repo
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 3000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 3000
+            initialDelaySeconds: 5
+            periodSeconds: 10
